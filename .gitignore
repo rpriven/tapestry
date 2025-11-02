@@ -1,0 +1,25 @@
+# Archive directory
+archive/
+
+# Log files
+*.log
+fabric_helper.log
+
+# Test/temp files
+data.txt
+test*.txt
+
+# Output files (if generated locally)
+fabric_*.txt
+*.pdf
+
+# Editor files
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db

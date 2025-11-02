@@ -1,0 +1,377 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+# =================================================================
+# Tapestry - Fabric Pattern Chaining Helper
+# =================================================================
+# Helps you chain multiple Fabric AI patterns together with
+# a beautiful interactive UI powered by fzf and gum.
+#
+# Features:
+# - Auto-detects clipboard content type (URL, YouTube, text)
+# - Interactive pattern selection with fuzzy finding
+# - Pattern chaining for complex workflows
+# - Multiple output modes (stream, clipboard, file, PDF)
+# - Configurable fabric directory location
+# =================================================================
+
+# ---------- Dependency Check ----------
+for cmd in fzf gum fabric xclip date sed grep; do
+    command -v $cmd >/dev/null 2>&1 || {
+        echo "❌ $cmd is required but not installed."
+        echo "Install it with your package manager and try again."
+        exit 1
+    }
+done
+
+# ---------- Configuration ----------
+CONFIG_DIR="$HOME/.config/tapestry"
+CONFIG_FILE="$CONFIG_DIR/config"
+LOGFILE="$HOME/.local/share/tapestry/tapestry.log"
+
+# Create log directory if it doesn't exist
+mkdir -p "$(dirname "$LOGFILE")"
+
+# Colors
+PURPLE='\033[1;35m'
+RESET='\033[0m'
+FABRIC_PURPLE="#a020f0"
+
+# ---------- Logging Functions ----------
+log_info()   { echo "[INFO]  $(date '+%F %T') $*" | tee -a "$LOGFILE"; }
+log_warn()   { echo "[WARN]  $(date '+%F %T') $*" | tee -a "$LOGFILE"; }
+log_error()  { echo "[ERROR] $(date '+%F %T') $*" | tee -a "$LOGFILE"; }
+
+# ---------- Help Function ----------
+show_help() {
+    cat <<EOF
+Usage: $(basename "$0") [OPTIONS]
+
+Tapestry - Fabric Pattern Chaining Helper
+
+Options:
+  -h, --help        Show this help message and exit
+  -c, --config      Show current configuration
+  --set-dir PATH    Set fabric patterns directory
+
+Description:
+  Interactive tool for chaining Fabric AI patterns together.
+  Supports multiple input types (clipboard, URL, YouTube) and
+  output modes (stream, clipboard, file, PDF export).
+
+Configuration:
+  Config file: $CONFIG_FILE
+  Log file: $LOGFILE
+
+First Run:
+  On first run, tapestry will detect your fabric directory
+  or prompt you to specify it. This is saved for future use.
+
+Examples:
+  tapestry                    # Run interactively
+  tapestry --set-dir ~/my/patterns  # Change fabric directory
+  tapestry --config           # Show current settings
+
+EOF
+}
+
+# ---------- Get Fabric Directory ----------
+get_fabric_dir() {
+    local dir=""
+
+    # 1. Check config file first
+    if [[ -f "$CONFIG_FILE" ]]; then
+        source "$CONFIG_FILE"
+        if [[ -n "${FABRIC_PATTERNS_DIR:-}" ]] && [[ -d "$FABRIC_PATTERNS_DIR" ]]; then
+            echo "$FABRIC_PATTERNS_DIR"
+            return 0
+        else
+            log_warn "Config file exists but directory invalid: ${FABRIC_PATTERNS_DIR:-}"
+        fi
+    fi
+
+    # 2. Check default fabric location
+    if [[ -d "$HOME/.config/fabric/patterns" ]]; then
+        dir="$HOME/.config/fabric/patterns"
+        log_info "Found fabric patterns at default location: $dir"
+
+        # Save to config for future use
+        mkdir -p "$CONFIG_DIR"
+        echo "FABRIC_PATTERNS_DIR=\"$dir\"" > "$CONFIG_FILE"
+        echo "$dir"
+        return 0
+    fi
+
+    # 3. Ask user to specify
+    gum style --foreground 196 --border="thick" --padding="1" \
+        "⚠️  Fabric patterns directory not found!" \
+        "" \
+        "Please specify the directory containing your fabric patterns."
+
+    dir=$(gum input --placeholder "Enter path to fabric patterns directory (e.g., ~/.config/fabric/patterns)")
+
+    # Expand tilde if present
+    dir="${dir/#\~/$HOME}"
+
+    # Validate directory
+    if [[ -d "$dir" ]]; then
+        # Count patterns to verify it's the right directory
+        pattern_count=$(find "$dir" -maxdepth 1 -type f | wc -l)
+
+        if (( pattern_count == 0 )); then
+            gum style --foreground 196 "⚠️  Directory exists but contains no patterns: $dir"
+            if ! gum confirm "Continue anyway?"; then
+                log_error "User aborted due to empty patterns directory"
+                exit 1
+            fi
+        fi
+
+        # Save to config
+        mkdir -p "$CONFIG_DIR"
+        echo "FABRIC_PATTERNS_DIR=\"$dir\"" > "$CONFIG_FILE"
+        log_info "Saved fabric directory to config: $dir"
+
+        gum style --foreground 82 "✅ Fabric directory configured: $dir"
+        echo "$dir"
+        return 0
+    else
+        log_error "Directory not found: $dir"
+        gum style --foreground 196 "❌ Directory not found: $dir"
+        exit 1
+    fi
+}
+
+# ---------- Show Configuration ----------
+show_config() {
+    if [[ -f "$CONFIG_FILE" ]]; then
+        source "$CONFIG_FILE"
+        gum style --border="thick" --padding="1" --border-foreground="$FABRIC_PURPLE" \
+            "Tapestry Configuration" \
+            "" \
+            "Config file: $CONFIG_FILE" \
+            "Fabric dir:  ${FABRIC_PATTERNS_DIR:-Not set}" \
+            "Log file:    $LOGFILE"
+    else
+        gum style --foreground 196 "⚠️  No configuration file found"
+        echo "Run tapestry to create initial configuration."
+    fi
+    exit 0
+}
+
+# ---------- Set Fabric Directory ----------
+set_fabric_dir() {
+    local new_dir="$1"
+    new_dir="${new_dir/#\~/$HOME}"  # Expand tilde
+
+    if [[ ! -d "$new_dir" ]]; then
+        echo "❌ Directory does not exist: $new_dir"
+        exit 1
+    fi
+
+    mkdir -p "$CONFIG_DIR"
+    echo "FABRIC_PATTERNS_DIR=\"$new_dir\"" > "$CONFIG_FILE"
+    echo "✅ Fabric directory set to: $new_dir"
+    log_info "User manually set fabric directory: $new_dir"
+    exit 0
+}
+
+# ---------- Argument Parsing ----------
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        -c|--config)
+            show_config
+            ;;
+        --set-dir)
+            if [[ -z "${2:-}" ]]; then
+                echo "❌ --set-dir requires a directory path"
+                exit 1
+            fi
+            set_fabric_dir "$2"
+            ;;
+        *)
+            echo "❌ Unknown option: $1"
+            echo "Run '$(basename "$0") --help' for usage information."
+            exit 1
+            ;;
+    esac
+    shift
+done
+
+# =================================================================
+# MAIN SCRIPT
+# =================================================================
+
+log_info "Tapestry started"
+
+# ---------- Banner ----------
+gum style \
+    --border="thick" \
+    --margin="1" \
+    --padding="1 2" \
+    --border-foreground="$FABRIC_PURPLE" \
+    "Tapestry" \
+    "Fabric Pattern Chaining Helper"
+
+# ---------- Get Fabric Directory ----------
+FABRIC_DIR=$(get_fabric_dir) || exit 1
+log_info "Using fabric directory: $FABRIC_DIR"
+
+# Verify fabric directory exists and is accessible
+if [[ ! -d "$FABRIC_DIR" ]]; then
+    log_error "Fabric directory does not exist: $FABRIC_DIR"
+    echo "❌ Fabric directory not found: $FABRIC_DIR"
+    exit 1
+fi
+
+# ---------- 1. Detect Clipboard Input Type ----------
+CLIPBOARD=$(xclip -o -selection clipboard 2>/dev/null || echo "")
+if [[ -z "$CLIPBOARD" ]]; then
+    gum style --foreground 196 "⚠️  Clipboard is empty!"
+    if ! gum confirm "Continue anyway? (You can type input directly)"; then
+        log_info "User cancelled due to empty clipboard"
+        exit 0
+    fi
+fi
+
+INPUT_PREFIX=""
+URL_REGEX="https?://[^\s]+"
+YT_REGEX="https?://(www\.)?(youtube\.com|youtu\.be)/"
+
+if echo "$CLIPBOARD" | grep -Eiq "$YT_REGEX"; then
+    INPUT_TYPE="youtube"
+    INPUT_PREFIX="fabric -y \"$CLIPBOARD\" --transcript"
+    gum style --foreground 208 "🎥 Detected YouTube URL"
+elif echo "$CLIPBOARD" | grep -Eiq "$URL_REGEX"; then
+    INPUT_TYPE="url"
+    INPUT_PREFIX="fabric -u \"$CLIPBOARD\""
+    gum style --foreground 33 "🔗 Detected URL"
+else
+    INPUT_TYPE="text"
+    INPUT_PREFIX="xclip -o -selection clipboard"
+    gum style --foreground 36 "📝 Using clipboard text"
+fi
+
+# ---------- 2. Select First Pattern ----------
+FIRST_PATTERN=$(find "$FABRIC_DIR" -maxdepth 1 -type d -not -name ".*" -not -name "patterns" -exec basename {} \; | sort | fzf --prompt="🧬 Select main pattern: " --height=20 --border --preview="cat '$FABRIC_DIR/{}/system.md' 2>/dev/null || echo 'No description available'")
+
+if [[ -z "$FIRST_PATTERN" ]]; then
+    log_info "No pattern selected, exiting"
+    echo "❌ No pattern selected. Exiting."
+    exit 1
+fi
+
+gum style --foreground 82 "✔ Selected pattern: $FIRST_PATTERN"
+log_info "Selected first pattern: $FIRST_PATTERN"
+
+PATTERNS=("$FIRST_PATTERN")
+
+# ---------- 3. Optional Chaining ----------
+while gum confirm "➕ Chain another pattern?"; do
+    NEXT_PATTERN=$(find "$FABRIC_DIR" -maxdepth 1 -type d -not -name ".*" -not -name "patterns" -exec basename {} \; | sort | fzf --prompt="🔗 Select next pattern: " --height=20 --border)
+
+    if [[ -n "$NEXT_PATTERN" ]]; then
+        PATTERNS+=("$NEXT_PATTERN")
+        gum style --foreground 214 "➕ Chained: $NEXT_PATTERN"
+        log_info "Chained pattern: $NEXT_PATTERN"
+    fi
+done
+
+# ---------- 4. Choose Output Options ----------
+OPTIONS=$(gum choose --no-limit --header="✳️  Select output options:" \
+    "Stream" \
+    "Copy to clipboard" \
+    "Save output to file" \
+    "Export to PDF")
+
+# Parse options into flags
+STREAM=false
+COPY=false
+SAVE=false
+TOPDF=false
+
+while IFS= read -r opt; do
+    case "$opt" in
+        Stream) STREAM=true ;;
+        "Copy to clipboard") COPY=true ;;
+        "Save output to file") SAVE=true ;;
+        "Export to PDF") TOPDF=true ;;
+    esac
+done <<< "$OPTIONS"
+
+# ---------- 5. Output Filename (if saving) ----------
+OUTFILE=""
+if $SAVE; then
+    default_name="fabric_$(date +%Y-%m-%d_%H%M%S).txt"
+    OUTFILE=$(gum input --placeholder "✏️  Enter output filename" --value "$default_name")
+fi
+
+# ---------- 6. Build the Fabric Command Chain ----------
+PIPE_CHAIN=""
+
+# Construct output flags for final fabric call
+OUTPUT_FLAGS=()
+$STREAM && OUTPUT_FLAGS+=(--stream)
+$COPY && OUTPUT_FLAGS+=(-c)
+$SAVE && [[ -n "$OUTFILE" ]] && OUTPUT_FLAGS+=(-o "$OUTFILE")
+
+# Loop through patterns and build pipe chain
+for ((i = 0; i < ${#PATTERNS[@]}; i++)); do
+    pattern="${PATTERNS[$i]}"
+
+    if (( i == ${#PATTERNS[@]} - 1 )); then
+        # Last pattern gets the output flags
+        PIPE_CHAIN+=" | fabric -p $pattern ${OUTPUT_FLAGS[*]}"
+    else
+        # Intermediate patterns just pass through
+        PIPE_CHAIN+=" | fabric -p $pattern"
+    fi
+done
+
+# Trim leading pipe
+PIPE_CHAIN=$(echo "$PIPE_CHAIN" | sed 's/^ *| *//')
+
+# Add PDF export (always last, separate step)
+EXPORT=""
+if $TOPDF; then
+    EXPORT=" | fabric -p write_latex | to_pdf"
+fi
+
+# ---------- 7. Assemble Final Command ----------
+FINAL_COMMAND="$INPUT_PREFIX | $PIPE_CHAIN$EXPORT"
+
+log_info "Final command: $FINAL_COMMAND"
+
+# ---------- 8. Display and Confirm ----------
+echo ""
+gum style --foreground 212 --border="rounded" --padding="1" \
+    "✨ Final Command Chain:" \
+    "" \
+    "$FINAL_COMMAND"
+echo ""
+
+# Run with confirmation
+if gum confirm "🔹 Run the above command? 🔹"; then
+    log_info "User confirmed execution"
+    echo -e "\n${PURPLE}▶ Running command...${RESET}\n"
+
+    eval "$FINAL_COMMAND"
+
+    exit_code=$?
+    if (( exit_code == 0 )); then
+        log_info "Command completed successfully"
+        gum style --foreground 82 "✅ Completed successfully!"
+    else
+        log_error "Command failed with exit code: $exit_code"
+        gum style --foreground 196 "❌ Command failed (exit code: $exit_code)"
+        exit $exit_code
+    fi
+else
+    log_info "User cancelled execution"
+    echo "❌ Cancelled."
+    exit 0
+fi
